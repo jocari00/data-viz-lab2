@@ -3,25 +3,15 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 import random
-import time
 
 st.set_page_config(page_title="A/B Chart Testing", page_icon="📊", layout="wide")
 
-# ── Session state initialisation ────────────────────────────────────────────
-defaults = {
-    "phase": "start",       # "start" | "chart"
-    "chart_type": None,     # "A" | "B"
-    "start_time": None,
-    "last_elapsed": None,
-    "last_answered": None,
-    "last_chart": None,
-    "results": [],
-}
-for key, val in defaults.items():
+# ── Session state ────────────────────────────────────────────────────────────
+for key, val in {"phase": "start", "chart_type": None}.items():
     if key not in st.session_state:
         st.session_state[key] = val
 
-# ── Sidebar: dataset & variable selection (100 % requirement) ────────────────
+# ── Sidebar: dataset & variable selection (100%) ─────────────────────────────
 st.sidebar.title("⚙️ Settings")
 st.sidebar.subheader("Dataset")
 uploaded_file = st.sidebar.file_uploader("Upload your own CSV (optional)", type=["csv"])
@@ -38,7 +28,6 @@ all_cols = df.columns.tolist()
 cat_cols = [c for c in all_cols if c not in numeric_cols]
 
 st.sidebar.subheader("Variables")
-
 default_y = "Deaths" if "Deaths" in numeric_cols else numeric_cols[0]
 default_x = "Year" if "Year" in all_cols else all_cols[0]
 default_group = "Entity" if "Entity" in cat_cols else (cat_cols[0] if cat_cols else None)
@@ -61,14 +50,60 @@ default_q = (
 )
 business_q = st.sidebar.text_area("Edit question", value=default_q, height=110)
 
-# ── Data preparation ─────────────────────────────────────────────────────────
-if group_col and group_col in df.columns:
-    top_groups = df.groupby(group_col)[y_col].sum().nlargest(top_n).index
-    df_display = df[df[group_col].isin(top_groups)].copy()
-else:
-    df_display = df.copy()
+# ── Header & Business Question (50%) ─────────────────────────────────────────
+st.title("📊 A/B Chart Testing Experiment")
+st.markdown("*Which chart type best answers the business question?*")
+st.markdown("---")
 
-# ── Chart builders ───────────────────────────────────────────────────────────
+st.markdown("## 🔍 Business Question")
+st.info(f"**{business_q}**")
+
+# ── Nice Widget: Dataset Overview + Year Range Filter (70%) ──────────────────
+st.markdown("## 📋 Dataset Overview")
+
+# Key metrics row
+total_rows = len(df)
+total_val = int(df[y_col].sum())
+worst_idx = df[y_col].idxmax()
+worst_year = df.loc[worst_idx, x_col] if x_col in df.columns else "N/A"
+worst_val = int(df.loc[worst_idx, y_col])
+if group_col and group_col in df.columns:
+    worst_group = df.loc[worst_idx, group_col]
+    worst_label = f"{worst_group} ({worst_year})"
+else:
+    worst_label = str(worst_year)
+
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Total records", f"{total_rows:,}")
+c2.metric(f"Total {y_col}", f"{total_val:,}")
+c3.metric(f"Worst {x_col}", worst_label)
+c4.metric(f"Peak {y_col}", f"{worst_val:,}")
+
+# Interactive year-range slider (only when x-axis is numeric)
+if pd.api.types.is_numeric_dtype(df[x_col]):
+    x_min, x_max = int(df[x_col].min()), int(df[x_col].max())
+    year_range = st.slider(
+        f"Filter {x_col} range",
+        min_value=x_min, max_value=x_max,
+        value=(x_min, x_max),
+        step=1,
+    )
+    df_filtered = df[(df[x_col] >= year_range[0]) & (df[x_col] <= year_range[1])].copy()
+else:
+    df_filtered = df.copy()
+
+# Data preview expander
+with st.expander("Preview data"):
+    st.dataframe(df_filtered.head(50), use_container_width=True)
+
+# ── Data preparation ──────────────────────────────────────────────────────────
+if group_col and group_col in df_filtered.columns:
+    top_groups = df_filtered.groupby(group_col)[y_col].sum().nlargest(top_n).index
+    df_display = df_filtered[df_filtered[group_col].isin(top_groups)].copy()
+else:
+    df_display = df_filtered.copy()
+
+# ── Chart builders ────────────────────────────────────────────────────────────
 def make_line_chart(df, x_col, y_col, group_col):
     fig, ax = plt.subplots(figsize=(11, 5))
     kwargs = dict(data=df, x=x_col, y=y_col, ax=ax)
@@ -107,49 +142,18 @@ def make_bar_chart(df, x_col, y_col, group_col):
     return fig
 
 
-# ── Main UI ──────────────────────────────────────────────────────────────────
-st.title("📊 A/B Chart Testing Experiment")
-st.markdown("*Which chart type best answers the business question?*")
+# ── A/B Test (50%) ────────────────────────────────────────────────────────────
 st.markdown("---")
+st.markdown("## 🎲 A/B Chart Test")
 
-# Business question (always visible — 50 % requirement)
-st.markdown("## 🔍 Business Question")
-st.info(f"**{business_q}**")
-st.markdown("")
-
-phase = st.session_state.phase
-
-# ── PHASE: START ─────────────────────────────────────────────────────────────
-if phase == "start":
-    # Show result of previous trial (70 % requirement: time displayed)
-    if st.session_state.last_elapsed is not None:
-        elapsed_str = f"**{st.session_state.last_elapsed:.1f} seconds**"
-        if st.session_state.last_answered:
-            st.success(
-                f"✅ Chart **{st.session_state.last_chart}** answered the question "
-                f"in {elapsed_str}."
-            )
-        else:
-            st.warning(
-                f"❌ Chart **{st.session_state.last_chart}** did NOT answer the question. "
-                f"Time recorded: {elapsed_str}."
-            )
-        st.markdown("")
-
-    st.markdown("### Ready for the next trial?")
-    st.markdown(
-        "Click the button below — a chart will be chosen **at random** (Chart A or B). "
-        "Then tell us whether it answered the question."
-    )
-
-    if st.button("🎲 Show me a chart!", type="primary"):
+if st.session_state.phase == "start":
+    st.markdown("Click the button to see a randomly selected chart (Line or Bar).")
+    if st.button("Show me a chart!", type="primary"):
         st.session_state.chart_type = random.choice(["A", "B"])
-        st.session_state.start_time = time.time()
         st.session_state.phase = "chart"
         st.rerun()
 
-# ── PHASE: CHART ─────────────────────────────────────────────────────────────
-elif phase == "chart":
+elif st.session_state.phase == "chart":
     chart_type = st.session_state.chart_type
     chart_label = "Line Chart" if chart_type == "A" else "Bar Chart"
 
@@ -163,74 +167,7 @@ elif phase == "chart":
     st.pyplot(fig)
     plt.close(fig)
 
-    st.markdown("---")
-    # Button label matches spec: "Did I answer your question?" (50 % requirement)
-    st.markdown("### Did I answer your question?")
-
-    col1, col2, _ = st.columns([1, 1, 4])
-    with col1:
-        if st.button("✅ Yes!", type="primary"):
-            elapsed = time.time() - st.session_state.start_time
-            st.session_state.results.append(
-                {
-                    "Trial": len(st.session_state.results) + 1,
-                    "Chart": chart_type,
-                    "Chart Type": chart_label,
-                    "Answered": "Yes",
-                    "Time (s)": round(elapsed, 2),
-                }
-            )
-            st.session_state.last_elapsed = elapsed
-            st.session_state.last_answered = True
-            st.session_state.last_chart = chart_type
-            st.session_state.phase = "start"
-            st.rerun()
-
-    with col2:
-        if st.button("❌ No"):
-            elapsed = time.time() - st.session_state.start_time
-            st.session_state.results.append(
-                {
-                    "Trial": len(st.session_state.results) + 1,
-                    "Chart": chart_type,
-                    "Chart Type": chart_label,
-                    "Answered": "No",
-                    "Time (s)": round(elapsed, 2),
-                }
-            )
-            st.session_state.last_elapsed = elapsed
-            st.session_state.last_answered = False
-            st.session_state.last_chart = chart_type
-            st.session_state.phase = "start"
-            st.rerun()
-
-# ── Results table & summary ──────────────────────────────────────────────────
-if st.session_state.results:
-    st.markdown("---")
-    st.markdown("## 📈 Experiment Results")
-
-    results_df = pd.DataFrame(st.session_state.results)
-    st.dataframe(results_df, use_container_width=True)
-
-    st.markdown("### Summary by Chart Type")
-    col1, col2 = st.columns(2)
-    for i, (chart, label) in enumerate([("A", "Line Chart"), ("B", "Bar Chart")]):
-        subset = results_df[results_df["Chart"] == chart]
-        col = col1 if i == 0 else col2
-        with col:
-            st.markdown(f"**Chart {chart} — {label}**")
-            if not subset.empty:
-                yes = (subset["Answered"] == "Yes").sum()
-                total = len(subset)
-                avg_t = subset["Time (s)"].mean()
-                st.metric("Success rate", f"{yes}/{total} ({100*yes//total}%)")
-                st.metric("Avg. response time", f"{avg_t:.1f} s")
-            else:
-                st.write("No trials yet.")
-
-    if st.button("🗑️ Reset all results"):
-        st.session_state.results = []
-        st.session_state.last_elapsed = None
-        st.session_state.last_answered = None
-        st.session_state.last_chart = None
+    st.markdown("")
+    if st.button("🔄 Try another chart"):
+        st.session_state.chart_type = random.choice(["A", "B"])
         st.rerun()
